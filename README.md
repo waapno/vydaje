@@ -27,7 +27,8 @@ The app is published at <https://waapno.github.io/vydaje/> with GitHub Pages.
 Each push to `main` runs the tests, builds the static site, and deploys it.
 Changes and unfinished form drafts are autosaved in this browser's local
 storage. Fixed shared monthly expenses are split 50/50. Use the JSON export to
-back up the data or move it to another browser.
+back up the data or move it to another browser. Fuel and transport costs can be
+split equally or assigned to one person.
 
 ## Built with
 

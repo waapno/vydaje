@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { emptyData, monthReport, recurringFor, sharedRecurringFor, techTotal, type Data, type Person, type SharedRecurring } from "@/lib/calc";
+import { emptyData, monthReport, recurringFor, sharedRecurringFor, techTotal, type Data, type Person, type SharedRecurring, type StreamExpense } from "@/lib/calc";
 import { readBrowserStorage, writeBrowserStorage } from "@/lib/browser-storage";
 
 export const Route = createFileRoute("/")({
@@ -102,6 +102,8 @@ function App() {
               <dt>Technika</dt><dd className="text-right">−{kc(x.tech)}</dd>
               <dt>Měsíční splátky</dt><dd className="text-right">−{kc(x.rec)}</dd>
               <dt>Společné výdaje (50 %)</dt><dd className="text-right">−{kc(x.shared)}</dd>
+              <dt>Palivo / odvoz (společné)</dt><dd className="text-right">−{kc(x.streamShared)}</dd>
+              <dt>Palivo / odvoz (individuální)</dt><dd className="text-right">−{kc(x.streamPersonal)}</dd>
               <dt>Zálohy</dt><dd className="text-right">−{kc(x.advances)}</dd>
               <dt>Osobní výdaje</dt><dd className="text-right">−{kc(x.personal)}</dd>
             </dl>
@@ -132,6 +134,25 @@ function App() {
               onDel={(id) => save({ ...d, expenses: d.expenses.filter((x) => x.id !== id) })} />
           </Panel>
         ))}
+
+        <Panel title="Výdaje na palivo / odvoz (stream)" wide>
+          <StreamExpenseAdd
+            names={d.names}
+            storageKey={draftKey("stream-expenses")}
+            storageHandlers={storageHandlers}
+            onAdd={(expense) => save({ ...d, streamExpenses: [...d.streamExpenses, { id: uid(), ...expense }] })}
+          />
+          <p className="mb-2 text-sm text-muted-foreground">Společné výdaje se rozdělí 50/50; individuální se odečtou jen přiřazené osobě.</p>
+          <List rows={d.streamExpenses.filter((expense) => expense.date.startsWith(ym)).map((expense) => ({
+            id: expense.id,
+            cells: [
+              expense.date,
+              expense.label,
+              expense.person === "shared" ? "Společné (50/50)" : d.names[expense.person],
+              kc(expense.amount),
+            ],
+          }))} onDel={(id) => save({ ...d, streamExpenses: d.streamExpenses.filter((expense) => expense.id !== id) })} />
+        </Panel>
 
         <Panel title="Opakované měsíční výdaje (půjčka ze streamu)" wide>
           <RecAdd storageKey={draftKey("recurring")} storageHandlers={storageHandlers} names={d.names} onAdd={(x) => save({ ...d, recurring: [...d.recurring, { id: uid(), ...x }] })} />
@@ -297,6 +318,71 @@ function SharedRecurringAdd({
       <input className="inp w-28" type="number" min={0.01} step="any" placeholder="Kč / měsíc" value={expense.monthly} onChange={(e) => update({ ...expense, monthly: e.target.value })} />
       <input className="inp" type="month" value={expense.start} onChange={(e) => update({ ...expense, start: e.target.value })} />
       <span className="self-center text-sm text-muted-foreground">Každému se odečte polovina.</span>
+      <button className="btn btn-primary">+ Přidat</button>
+    </form>
+  );
+}
+
+type StreamExpenseDraft = { date: string; person: Person | "shared"; label: string; amount: string };
+
+function isStreamExpenseDraft(value: unknown): value is StreamExpenseDraft {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const draft = value as Record<string, unknown>;
+  return typeof draft["date"] === "string"
+    && (draft["person"] === "shared" || draft["person"] === "A" || draft["person"] === "B")
+    && typeof draft["label"] === "string"
+    && typeof draft["amount"] === "string";
+}
+
+function StreamExpenseAdd({
+  names,
+  onAdd,
+  storageKey,
+  storageHandlers,
+}: {
+  names: Record<Person, string>;
+  onAdd: (expense: Omit<StreamExpense, "id">) => void;
+  storageKey: string;
+  storageHandlers: StorageHandlers;
+}) {
+  const [expense, setExpense] = useState<StreamExpenseDraft>({
+    date: today(),
+    person: "shared",
+    label: "",
+    amount: "",
+  });
+  useEffect(() => {
+    try {
+      const saved = readBrowserStorage(storageKey, isStreamExpenseDraft);
+      if (saved) setExpense(saved);
+    } catch (error) {
+      storageHandlers.onStorageError(storageKey, error);
+    }
+  }, [storageKey, storageHandlers]);
+  const update = (next: StreamExpenseDraft) => {
+    setExpense(next);
+    saveToBrowser(storageKey, next, storageHandlers);
+  };
+  return (
+    <form className="mb-2 flex flex-wrap gap-2" onSubmit={(e) => {
+      e.preventDefault();
+      if (!expense.date || !expense.label.trim() || !expense.amount || +expense.amount <= 0) return;
+      onAdd({
+        date: expense.date,
+        person: expense.person,
+        label: expense.label.trim(),
+        amount: +expense.amount,
+      });
+      update({ ...expense, label: "", amount: "" });
+    }}>
+      <input className="inp" type="date" value={expense.date} onChange={(e) => update({ ...expense, date: e.target.value })} />
+      <input className="inp flex-1" placeholder="Popis (např. benzín, odvoz)" value={expense.label} onChange={(e) => update({ ...expense, label: e.target.value })} />
+      <input className="inp w-28" type="number" min={0.01} step="any" placeholder="Kč" value={expense.amount} onChange={(e) => update({ ...expense, amount: e.target.value })} />
+      <select className="inp" value={expense.person} onChange={(e) => update({ ...expense, person: e.target.value as Person | "shared" })}>
+        <option value="shared">Společné (50/50)</option>
+        <option value="A">{names.A}</option>
+        <option value="B">{names.B}</option>
+      </select>
       <button className="btn btn-primary">+ Přidat</button>
     </form>
   );

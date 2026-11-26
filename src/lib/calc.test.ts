@@ -17,4 +17,22 @@ describe("calc", () => {
     expect(monthReport(data, "2026-03").A.payout).toBe(-300);
     expect(monthReport(data, "2026-03").B.payout).toBe(-300);
   });
+  it("splits shared stream costs but charges individual costs to one person", () => {
+    const data = {
+      ...emptyData,
+      days: [{ id: "day", date: "2026-03-01", income: 2000, off: false }],
+      streamExpenses: [
+        { id: "shared", date: "2026-03-01", person: "shared" as const, label: "Benzín", amount: 600 },
+        { id: "personal", date: "2026-03-01", person: "A" as const, label: "Odvoz", amount: 100 },
+      ],
+    };
+    const report = monthReport(data, "2026-03");
+
+    expect(report.A.streamShared).toBe(300);
+    expect(report.B.streamShared).toBe(300);
+    expect(report.A.streamPersonal).toBe(100);
+    expect(report.B.streamPersonal).toBe(0);
+    expect(report.A.payout).toBe(600);
+    expect(report.B.payout).toBe(700);
+  });
 });
