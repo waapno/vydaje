@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
-import { emptyData, monthReport, recurringFor, techTotal, type Data, type Person } from "@/lib/calc";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { emptyData, monthReport, recurringFor, sharedRecurringFor, techTotal, type Data, type Person, type SharedRecurring } from "@/lib/calc";
+import { readBrowserStorage, writeBrowserStorage } from "@/lib/browser-storage";
 
 export const Route = createFileRoute("/")({
   head: () => ({ meta: [
@@ -17,12 +18,58 @@ const uid = () => Math.random().toString(36).slice(2, 9);
 const kc = (n: number) => n.toLocaleString("cs-CZ", { maximumFractionDigits: 0 }) + " Kč";
 const today = () => new Date().toISOString().slice(0, 10);
 const KEY = "stream-vykaz";
+const draftKey = (name: string) => `${KEY}:draft:${name}`;
+
+type StorageHandlers = {
+  onStorageError: (key: string, error: unknown) => void;
+  onStorageSaved: (key: string) => void;
+};
+
+function saveToBrowser(key: string, value: unknown, handlers: StorageHandlers) {
+  try {
+    writeBrowserStorage(key, value);
+    handlers.onStorageSaved(key);
+  } catch (error) {
+    handlers.onStorageError(key, error);
+  }
+}
+
+const isStringArray = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((item) => typeof item === "string");
 
 function App() {
   const [d, setD] = useState<Data>(emptyData);
   const [ym, setYm] = useState(today().slice(0, 7));
-  useEffect(() => { const s = localStorage.getItem(KEY); if (s) setD({ ...emptyData, ...JSON.parse(s) }); }, []);
-  const save = (n: Data) => { setD(n); localStorage.setItem(KEY, JSON.stringify(n)); };
+  const [failedStorageKeys, setFailedStorageKeys] = useState<Set<string>>(() => new Set());
+  const storageError = failedStorageKeys.size > 0;
+  const onStorageError = useCallback((key: string, error: unknown) => {
+    console.error(`Browser storage operation failed for "${key}".`, error);
+    setFailedStorageKeys((current) => new Set(current).add(key));
+  }, []);
+  const onStorageSaved = useCallback((key: string) => {
+    setFailedStorageKeys((current) => {
+      if (!current.has(key)) return current;
+      const next = new Set(current);
+      next.delete(key);
+      return next;
+    });
+  }, []);
+  const storageHandlers = useMemo(
+    () => ({ onStorageError, onStorageSaved }),
+    [onStorageError, onStorageSaved],
+  );
+  useEffect(() => {
+    try {
+      const s = localStorage.getItem(KEY);
+      if (s) setD({ ...emptyData, ...JSON.parse(s) });
+    } catch (error) {
+      onStorageError(KEY, error);
+    }
+  }, [onStorageError]);
+  const save = (n: Data) => {
+    setD(n);
+    saveToBrowser(KEY, n, storageHandlers);
+  };
   const r = monthReport(d, ym);
 
   const exportJson = () => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(d, null, 2)], { type: "application/json" })); a.download = `vykaz-${ym}.json`; a.click(); };
@@ -38,6 +85,11 @@ function App() {
           <label className="btn cursor-pointer">Načíst JSON<input type="file" accept=".json" hidden onChange={(e) => importJson(e.target.files?.[0])} /></label>
         </div>
       </header>
+      <p role={storageError ? "alert" : "status"} className={`text-sm ${storageError ? "text-destructive" : "text-muted-foreground"}`}>
+        {storageError
+          ? "Automatické ukládání selhalo. Stáhněte si JSON jako zálohu."
+          : "Změny i rozepsané formuláře se ukládají v tomto prohlížeči."}
+      </p>
 
       <section className="grid gap-4 md:grid-cols-3">
         <div className="card"><div className="lbl">Příjem za měsíc</div><div className="big">{kc(r.income)}</div><div className="text-sm text-muted-foreground">{r.streamDays} streamů · {r.offDays} off</div></div>
@@ -49,6 +101,7 @@ function App() {
               <dt>Podíl 50 %</dt><dd className="text-right">{kc(x.share)}</dd>
               <dt>Technika</dt><dd className="text-right">−{kc(x.tech)}</dd>
               <dt>Měsíční splátky</dt><dd className="text-right">−{kc(x.rec)}</dd>
+              <dt>Společné výdaje (50 %)</dt><dd className="text-right">−{kc(x.shared)}</dd>
               <dt>Zálohy</dt><dd className="text-right">−{kc(x.advances)}</dd>
               <dt>Osobní výdaje</dt><dd className="text-right">−{kc(x.personal)}</dd>
             </dl>
@@ -58,7 +111,7 @@ function App() {
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Panel title="Stream dny">
-          <QuickAdd fields={["date", "num"]} onAdd={([date, n]) => save({ ...d, days: [...d.days, { id: uid(), date, income: +n, off: false }] })} />
+          <QuickAdd storageKey={draftKey("stream-days")} storageHandlers={storageHandlers} fields={["date", "num"]} onAdd={([date, n]) => save({ ...d, days: [...d.days, { id: uid(), date, income: +n, off: false }] })} />
           <button className="btn mb-2" onClick={() => save({ ...d, days: [...d.days, { id: uid(), date: today(), income: 0, off: true }] })}>+ Dnes OFF</button>
           <List rows={r.days.sort((a, b) => a.date.localeCompare(b.date)).map((x) => ({ id: x.id, cells: [x.date, x.off ? <span className="tag">OFF</span> : kc(x.income), <span>{kc(x.off ? 0 : x.income / 2)} / os.</span>], off: x.off }))}
             onToggle={(id) => save({ ...d, days: d.days.map((x) => x.id === id ? { ...x, off: !x.off } : x) })}
@@ -66,24 +119,39 @@ function App() {
         </Panel>
 
         <Panel title="Technika (rozpočet)">
-          <QuickAdd fields={["text", "num"]} onAdd={([l, n]) => save({ ...d, tech: [...d.tech, { id: uid(), label: l, price: +n }] })} />
+          <QuickAdd storageKey={draftKey("tech")} storageHandlers={storageHandlers} fields={["text", "num"]} onAdd={([l, n]) => save({ ...d, tech: [...d.tech, { id: uid(), label: l, price: +n }] })} />
           <p className="mb-2 text-sm">Celkem {kc(techTotal(d))} · každý splácí <input className="inp w-16" type="number" value={d.techPct} onChange={(e) => save({ ...d, techPct: +e.target.value })} /> % z celku měsíčně ({kc(techTotal(d) * d.techPct / 100)}) až do své poloviny ({kc(techTotal(d) / 2)}).</p>
           <List rows={d.tech.map((t) => ({ id: t.id, cells: [t.label, kc(t.price)] }))} onDel={(id) => save({ ...d, tech: d.tech.filter((x) => x.id !== id) })} />
         </Panel>
 
         {(["A", "B"] as Person[]).map((p) => (
           <Panel key={p} title={`Výdaje – ${d.names[p]}`}>
-            <QuickAdd fields={["text", "num"]} onAdd={([l, n]) => save({ ...d, expenses: [...d.expenses, { id: uid(), date: today(), person: p, label: l, amount: +n }] })} />
-            <QuickAdd fields={["text", "num"]} label="+ Záloha" onAdd={([l, n]) => save({ ...d, expenses: [...d.expenses, { id: uid(), date: today(), person: p, label: l, amount: +n, advance: true }] })} />
+            <QuickAdd storageKey={draftKey(`expense-${p}`)} storageHandlers={storageHandlers} fields={["text", "num"]} onAdd={([l, n]) => save({ ...d, expenses: [...d.expenses, { id: uid(), date: today(), person: p, label: l, amount: +n }] })} />
+            <QuickAdd storageKey={draftKey(`advance-${p}`)} storageHandlers={storageHandlers} fields={["text", "num"]} label="+ Záloha" onAdd={([l, n]) => save({ ...d, expenses: [...d.expenses, { id: uid(), date: today(), person: p, label: l, amount: +n, advance: true }] })} />
             <List rows={d.expenses.filter((e) => e.person === p && e.date.startsWith(ym)).map((e) => ({ id: e.id, cells: [e.date, <span>{e.label} {e.advance && <span className="tag">záloha</span>}</span>, kc(e.amount)] }))}
               onDel={(id) => save({ ...d, expenses: d.expenses.filter((x) => x.id !== id) })} />
           </Panel>
         ))}
 
         <Panel title="Opakované měsíční výdaje (půjčka ze streamu)" wide>
-          <RecAdd names={d.names} onAdd={(x) => save({ ...d, recurring: [...d.recurring, { id: uid(), ...x }] })} />
+          <RecAdd storageKey={draftKey("recurring")} storageHandlers={storageHandlers} names={d.names} onAdd={(x) => save({ ...d, recurring: [...d.recurring, { id: uid(), ...x }] })} />
           <List rows={d.recurring.map((x) => ({ id: x.id, cells: [d.names[x.person], x.label, `${kc(x.monthly)}/měs od ${x.start}`, `${x.months}×`, <b>{recurringFor(x, ym) ? `tento měsíc −${kc(recurringFor(x, ym))}` : "—"}</b>] }))}
             onDel={(id) => save({ ...d, recurring: d.recurring.filter((x) => x.id !== id) })} />
+        </Panel>
+
+        <Panel title="Pevné společné měsíční výdaje (50/50)" wide>
+          <SharedRecurringAdd
+            storageKey={draftKey("shared-recurring")}
+            storageHandlers={storageHandlers}
+            onAdd={(x) => save({ ...d, sharedRecurring: [...d.sharedRecurring, { id: uid(), ...x }] })}
+          />
+          <List rows={d.sharedRecurring.map((x) => {
+            const eachShare = sharedRecurringFor(x, ym) / 2;
+            return {
+              id: x.id,
+              cells: [x.label, `${kc(x.monthly)}/měs celkem`, x.start, <b>{eachShare ? `−${kc(eachShare)} / osobu` : `začne ${x.start}`}</b>],
+            };
+          })} onDel={(id) => save({ ...d, sharedRecurring: d.sharedRecurring.filter((x) => x.id !== id) })} />
         </Panel>
       </div>
     </main>
@@ -94,28 +162,141 @@ function Panel({ title, children, wide }: { title: string; children: React.React
   return <section className={`card ${wide ? "lg:col-span-2" : ""}`}><h2 className="mb-3 font-display text-xl">{title}</h2>{children}</section>;
 }
 
-function QuickAdd({ fields, onAdd, label = "+ Přidat" }: { fields: ("date" | "text" | "num")[]; onAdd: (v: [string, string]) => void; label?: string }) {
+function QuickAdd({
+  fields,
+  onAdd,
+  label = "+ Přidat",
+  storageKey,
+  storageHandlers,
+}: {
+  fields: ("date" | "text" | "num")[];
+  onAdd: (v: [string, string]) => void;
+  label?: string;
+  storageKey: string;
+  storageHandlers: StorageHandlers;
+}) {
+  const fieldCount = fields.length;
   const init = fields.map((f) => (f === "date" ? today() : ""));
-  const [v, setV] = useState(init);
+  const [v, setV] = useState<string[]>(init);
+  useEffect(() => {
+    try {
+      const saved = readBrowserStorage(storageKey, (value): value is string[] =>
+        isStringArray(value) && value.length === fieldCount,
+      );
+      if (saved) setV(saved);
+    } catch (error) {
+      storageHandlers.onStorageError(storageKey, error);
+    }
+  }, [storageKey, fieldCount, storageHandlers]);
+  const update = (next: string[]) => {
+    setV(next);
+    saveToBrowser(storageKey, next, storageHandlers);
+  };
   return (
-    <form className="mb-2 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (v.some((x) => !x)) return; onAdd(v as [string, string]); setV(init); }}>
-      {fields.map((f, i) => <input key={i} className="inp flex-1" type={f === "num" ? "number" : f} placeholder={f === "num" ? "Kč" : "Popis"} value={v[i]} onChange={(e) => setV(v.map((x, j) => (j === i ? e.target.value : x)))} />)}
+    <form className="mb-2 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (v.some((x) => !x)) return; onAdd(v as [string, string]); update(init); }}>
+      {fields.map((f, i) => <input key={i} className="inp flex-1" type={f === "num" ? "number" : f} placeholder={f === "num" ? "Kč" : "Popis"} value={v[i]} onChange={(e) => update(v.map((x, j) => (j === i ? e.target.value : x)))} />)}
       <button className="btn btn-primary">{label}</button>
     </form>
   );
 }
 
-function RecAdd({ names, onAdd }: { names: Record<Person, string>; onAdd: (x: { person: Person; label: string; monthly: number; start: string; months: number }) => void }) {
-  const [x, setX] = useState({ person: "A" as Person, label: "", total: "", start: today(), months: "1" });
+type RecurringDraft = { person: Person; label: string; total: string; start: string; months: string };
+
+function isRecurringDraft(value: unknown): value is RecurringDraft {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const draft = value as Record<string, unknown>;
+  return (draft["person"] === "A" || draft["person"] === "B")
+    && typeof draft["label"] === "string"
+    && typeof draft["total"] === "string"
+    && typeof draft["start"] === "string"
+    && typeof draft["months"] === "string";
+}
+
+function RecAdd({
+  names,
+  onAdd,
+  storageKey,
+  storageHandlers,
+}: {
+  names: Record<Person, string>;
+  onAdd: (x: { person: Person; label: string; monthly: number; start: string; months: number }) => void;
+  storageKey: string;
+  storageHandlers: StorageHandlers;
+}) {
+  const [x, setX] = useState<RecurringDraft>({ person: "A", label: "", total: "", start: today(), months: "1" });
+  useEffect(() => {
+    try {
+      const saved = readBrowserStorage(storageKey, isRecurringDraft);
+      if (saved) setX(saved);
+    } catch (error) {
+      storageHandlers.onStorageError(storageKey, error);
+    }
+  }, [storageKey, storageHandlers]);
+  const update = (next: RecurringDraft) => {
+    setX(next);
+    saveToBrowser(storageKey, next, storageHandlers);
+  };
   const monthly = +x.total / Math.max(1, +x.months);
   return (
-    <form className="mb-2 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (!x.label || !x.total) return; onAdd({ person: x.person, label: x.label, monthly, start: x.start, months: +x.months }); setX({ ...x, label: "", total: "" }); }}>
-      <select className="inp" value={x.person} onChange={(e) => setX({ ...x, person: e.target.value as Person })}><option value="A">{names.A}</option><option value="B">{names.B}</option></select>
-      <input className="inp flex-1" placeholder="Co (např. káva)" value={x.label} onChange={(e) => setX({ ...x, label: e.target.value })} />
-      <input className="inp w-28" type="number" placeholder="Celkem Kč" value={x.total} onChange={(e) => setX({ ...x, total: e.target.value })} />
-      <input className="inp" type="date" value={x.start} onChange={(e) => setX({ ...x, start: e.target.value })} />
-      <input className="inp w-20" type="number" min={1} value={x.months} onChange={(e) => setX({ ...x, months: e.target.value })} />
+    <form className="mb-2 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (!x.label || !x.total) return; onAdd({ person: x.person, label: x.label, monthly, start: x.start, months: +x.months }); update({ ...x, label: "", total: "" }); }}>
+      <select className="inp" value={x.person} onChange={(e) => update({ ...x, person: e.target.value as Person })}><option value="A">{names.A}</option><option value="B">{names.B}</option></select>
+      <input className="inp flex-1" placeholder="Co (např. káva)" value={x.label} onChange={(e) => update({ ...x, label: e.target.value })} />
+      <input className="inp w-28" type="number" placeholder="Celkem Kč" value={x.total} onChange={(e) => update({ ...x, total: e.target.value })} />
+      <input className="inp" type="date" value={x.start} onChange={(e) => update({ ...x, start: e.target.value })} />
+      <input className="inp w-20" type="number" min={1} value={x.months} onChange={(e) => update({ ...x, months: e.target.value })} />
       <span className="self-center text-sm text-muted-foreground">měs. → {kc(monthly || 0)}/měs</span>
+      <button className="btn btn-primary">+ Přidat</button>
+    </form>
+  );
+}
+
+type SharedRecurringDraft = { label: string; monthly: string; start: string };
+
+function isSharedRecurringDraft(value: unknown): value is SharedRecurringDraft {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const draft = value as Record<string, unknown>;
+  return typeof draft["label"] === "string"
+    && typeof draft["monthly"] === "string"
+    && typeof draft["start"] === "string";
+}
+
+function SharedRecurringAdd({
+  onAdd,
+  storageKey,
+  storageHandlers,
+}: {
+  onAdd: (expense: Omit<SharedRecurring, "id">) => void;
+  storageKey: string;
+  storageHandlers: StorageHandlers;
+}) {
+  const [expense, setExpense] = useState<SharedRecurringDraft>({
+    label: "",
+    monthly: "",
+    start: today().slice(0, 7),
+  });
+  useEffect(() => {
+    try {
+      const saved = readBrowserStorage(storageKey, isSharedRecurringDraft);
+      if (saved) setExpense(saved);
+    } catch (error) {
+      storageHandlers.onStorageError(storageKey, error);
+    }
+  }, [storageKey, storageHandlers]);
+  const update = (next: SharedRecurringDraft) => {
+    setExpense(next);
+    saveToBrowser(storageKey, next, storageHandlers);
+  };
+  return (
+    <form className="mb-2 flex flex-wrap gap-2" onSubmit={(e) => {
+      e.preventDefault();
+      if (!expense.label.trim() || !expense.monthly || +expense.monthly <= 0 || !expense.start) return;
+      onAdd({ label: expense.label.trim(), monthly: +expense.monthly, start: expense.start });
+      update({ ...expense, label: "", monthly: "" });
+    }}>
+      <input className="inp flex-1" placeholder="Popis (např. SIM karty)" value={expense.label} onChange={(e) => update({ ...expense, label: e.target.value })} />
+      <input className="inp w-28" type="number" min={0.01} step="any" placeholder="Kč / měsíc" value={expense.monthly} onChange={(e) => update({ ...expense, monthly: e.target.value })} />
+      <input className="inp" type="month" value={expense.start} onChange={(e) => update({ ...expense, start: e.target.value })} />
+      <span className="self-center text-sm text-muted-foreground">Každému se odečte polovina.</span>
       <button className="btn btn-primary">+ Přidat</button>
     </form>
   );

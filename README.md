@@ -25,8 +25,9 @@ npm run dev
 
 The app is published at <https://waapno.github.io/vydaje/> with GitHub Pages.
 Each push to `main` runs the tests, builds the static site, and deploys it.
-The app stores its data in the browser's local storage; use the JSON export to
-back it up or move it to another browser.
+Changes and unfinished form drafts are autosaved in this browser's local
+storage. Fixed shared monthly expenses are split 50/50. Use the JSON export to
+back up the data or move it to another browser.
 
 ## Built with
 
