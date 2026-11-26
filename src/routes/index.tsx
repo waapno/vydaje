@@ -95,7 +95,16 @@ function App() {
         <div className="card"><div className="lbl">Příjem za měsíc</div><div className="big">{kc(r.income)}</div><div className="text-sm text-muted-foreground">{r.streamDays} streamů · {r.offDays} off</div></div>
         {(["A", "B"] as Person[]).map((p) => { const x = r[p]; const other = r[p === "A" ? "B" : "A"]; return (
           <div key={p} className="card">
-            <input className="lbl bg-transparent" value={d.names[p]} onChange={(e) => save({ ...d, names: { ...d.names, [p]: e.target.value } })} />
+              <label className="block">
+                <span className="lbl">Jméno – Streamer {p === "A" ? "1" : "2"}</span>
+                <input
+                  className="inp mt-1 w-full"
+                  aria-label={`Jméno pro Streamer ${p === "A" ? "1" : "2"}`}
+                  placeholder={`Streamer ${p === "A" ? "1" : "2"}`}
+                  value={d.names[p]}
+                  onChange={(e) => save({ ...d, names: { ...d.names, [p]: e.target.value } })}
+                />
+              </label>
             <div className={`big ${x.payout < 0 ? "text-destructive" : "text-primary"}`}>{kc(x.payout)}</div>
             <dl className="mt-2 grid grid-cols-2 text-sm">
               <dt>Podíl 50 %</dt><dd className="text-right">{kc(x.share)}</dd>
