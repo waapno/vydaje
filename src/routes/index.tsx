@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { emptyData, monthReport, recurringFor, sharedRecurringFor, techTotal, type Data, type Person, type SharedRecurring, type StreamExpense } from "@/lib/calc";
+import { emptyData, monthReport, recurringFor, sharedRecurringFor, techTotal, type Currency, type Data, type Day, type Person, type SharedRecurring, type StreamExpense } from "@/lib/calc";
 import { readBrowserStorage, writeBrowserStorage } from "@/lib/browser-storage";
 
 export const Route = createFileRoute("/")({
@@ -16,6 +16,12 @@ export const Route = createFileRoute("/")({
 
 const uid = () => Math.random().toString(36).slice(2, 9);
 const kc = (n: number) => n.toLocaleString("cs-CZ", { maximumFractionDigits: 0 }) + " Kč";
+const exchangeRate = (n: number) => n.toLocaleString("cs-CZ", { maximumFractionDigits: 4 }) + " Kč";
+const money = (n: number, currency: Currency) => new Intl.NumberFormat("cs-CZ", {
+  style: "currency",
+  currency,
+  maximumFractionDigits: currency === "CZK" ? 0 : 2,
+}).format(n);
 const today = () => new Date().toISOString().slice(0, 10);
 const KEY = "stream-vykaz";
 const draftKey = (name: string) => `${KEY}:draft:${name}`;
@@ -92,7 +98,7 @@ function App() {
       </p>
 
       <section className="grid gap-4 md:grid-cols-3">
-        <div className="card"><div className="lbl">Příjem za měsíc</div><div className="big">{kc(r.income)}</div><div className="text-sm text-muted-foreground">{r.streamDays} streamů · {r.offDays} off</div></div>
+        <div className="card"><div className="lbl">Příjem za měsíc</div><div className="big">{kc(r.income)}</div><div className="text-sm text-muted-foreground">{(["CZK", "EUR", "USD"] as Currency[]).filter((currency) => r.incomeByCurrency[currency] > 0).map((currency) => money(r.incomeByCurrency[currency], currency)).join(" · ")}</div><div className="text-sm text-muted-foreground">{r.streamDays} streamů · {r.offDays} off</div></div>
         {(["A", "B"] as Person[]).map((p) => { const x = r[p]; const other = r[p === "A" ? "B" : "A"]; return (
           <div key={p} className="card">
               <label className="block">
@@ -122,9 +128,26 @@ function App() {
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Panel title="Stream dny">
-          <QuickAdd storageKey={draftKey("stream-days")} storageHandlers={storageHandlers} fields={["date", "num"]} onAdd={([date, n]) => save({ ...d, days: [...d.days, { id: uid(), date, income: +n, off: false }] })} />
+          <StreamDayAdd
+            storageKey={draftKey("stream-days")}
+            storageHandlers={storageHandlers}
+            onAdd={(day) => save({ ...d, days: [...d.days, { id: uid(), ...day }] })}
+          />
           <button className="btn mb-2" onClick={() => save({ ...d, days: [...d.days, { id: uid(), date: today(), income: 0, off: true }] })}>+ Dnes OFF</button>
-          <List rows={r.days.sort((a, b) => a.date.localeCompare(b.date)).map((x) => ({ id: x.id, cells: [x.date, x.off ? <span className="tag">OFF</span> : kc(x.income), <span>{kc(x.off ? 0 : x.income / 2)} / os.</span>], off: x.off }))}
+          <List rows={r.days.sort((a, b) => a.date.localeCompare(b.date)).map((x) => {
+            const currency = x.currency ?? "CZK";
+            const rate = x.exchangeRate ?? 1;
+            const incomeCzk = x.income * rate;
+            return {
+              id: x.id,
+              cells: [
+                x.date,
+                x.off ? <span className="tag">OFF</span> : <span>{money(x.income, currency)}{currency !== "CZK" && <span className="text-muted-foreground"> · kurz {exchangeRate(rate)}/{currency} → {kc(incomeCzk)}</span>}</span>,
+                <span>{kc(x.off ? 0 : incomeCzk / 2)} / os.</span>,
+              ],
+              off: x.off,
+            };
+          })}
             onToggle={(id) => save({ ...d, days: d.days.map((x) => x.id === id ? { ...x, off: !x.off } : x) })}
             onDel={(id) => save({ ...d, days: d.days.filter((x) => x.id !== id) })} />
         </Panel>
@@ -190,6 +213,68 @@ function App() {
 
 function Panel({ title, children, wide }: { title: string; children: React.ReactNode; wide?: boolean }) {
   return <section className={`card ${wide ? "lg:col-span-2" : ""}`}><h2 className="mb-3 font-display text-xl">{title}</h2>{children}</section>;
+}
+
+type StreamDayDraft = { date: string; amount: string; currency: Currency; exchangeRate: string };
+
+function isStreamDayDraft(value: unknown): value is StreamDayDraft {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const draft = value as Record<string, unknown>;
+  return typeof draft["date"] === "string"
+    && typeof draft["amount"] === "string"
+    && (draft["currency"] === "CZK" || draft["currency"] === "EUR" || draft["currency"] === "USD")
+    && typeof draft["exchangeRate"] === "string";
+}
+
+function StreamDayAdd({
+  onAdd,
+  storageKey,
+  storageHandlers,
+}: {
+  onAdd: (day: Omit<Day, "id">) => void;
+  storageKey: string;
+  storageHandlers: StorageHandlers;
+}) {
+  const [day, setDay] = useState<StreamDayDraft>({ date: today(), amount: "", currency: "CZK", exchangeRate: "" });
+  useEffect(() => {
+    try {
+      const saved = readBrowserStorage(storageKey, isStreamDayDraft);
+      if (saved) setDay(saved);
+    } catch (error) {
+      storageHandlers.onStorageError(storageKey, error);
+    }
+  }, [storageKey, storageHandlers]);
+  const update = (next: StreamDayDraft) => {
+    setDay(next);
+    saveToBrowser(storageKey, next, storageHandlers);
+  };
+  const rate = day.currency === "CZK" ? 1 : Number(day.exchangeRate);
+  return (
+    <form className="mb-2 flex flex-wrap gap-2" onSubmit={(e) => {
+      e.preventDefault();
+      const amount = Number(day.amount);
+      if (!day.date || !Number.isFinite(amount) || amount <= 0) return;
+      if (day.currency !== "CZK" && (!Number.isFinite(rate) || rate <= 0)) return;
+      onAdd({
+        date: day.date,
+        income: amount,
+        off: false,
+        currency: day.currency,
+        ...(day.currency !== "CZK" ? { exchangeRate: rate } : {}),
+      });
+      update({ ...day, amount: "" });
+    }}>
+      <input className="inp" type="date" aria-label="Datum streamu" value={day.date} onChange={(e) => update({ ...day, date: e.target.value })} />
+      <input className="inp w-28" type="number" min={0.01} step="any" placeholder="Částka" aria-label="Příjem ze streamu" value={day.amount} onChange={(e) => update({ ...day, amount: e.target.value })} required />
+      <select className="inp" aria-label="Měna příjmu" value={day.currency} onChange={(e) => update({ ...day, currency: e.target.value as Currency })}>
+        <option value="CZK">Kč</option>
+        <option value="EUR">EUR €</option>
+        <option value="USD">USD $</option>
+      </select>
+      {day.currency !== "CZK" && <input className="inp w-36" type="number" min={0.0001} step="any" placeholder={`Kurz Kč / ${day.currency}`} aria-label={`Kurz Kč za 1 ${day.currency}`} value={day.exchangeRate} onChange={(e) => update({ ...day, exchangeRate: e.target.value })} required />}
+      <button className="btn btn-primary">+ Přidat stream</button>
+    </form>
+  );
 }
 
 function QuickAdd({

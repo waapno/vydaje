@@ -29,6 +29,8 @@ Changes and unfinished form drafts are autosaved in this browser's local
 storage. Fixed shared monthly expenses are split 50/50. Use the JSON export to
 back up the data or move it to another browser. Fuel and transport costs can be
 split equally or assigned to one person.
+Stream income can be entered in CZK, EUR, or USD. Foreign-currency entries save
+their exchange rate to CZK, which is used for monthly totals and payouts.
 
 ## Built with
 

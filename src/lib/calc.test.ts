@@ -3,6 +3,29 @@ import { emptyData, monthReport, techInstallment } from "./calc";
 const d = { ...emptyData, tech: [{ id: "1", label: "PC", price: 10000 }], days: [{ id: "a", date: "2026-01-05", income: 2000, off: false }, { id: "b", date: "2026-01-06", income: 999, off: true }] };
 describe("calc", () => {
   it("splits income 50/50 and ignores off days", () => { expect(monthReport(d, "2026-01").A.share).toBe(1000); });
+  it("converts EUR and USD income to CZK using each stream's saved rate", () => {
+    const data = {
+      ...emptyData,
+      days: [
+        { id: "eur", date: "2026-01-05", income: 100, off: false, currency: "EUR" as const, exchangeRate: 25 },
+        { id: "usd", date: "2026-01-06", income: 20, off: false, currency: "USD" as const, exchangeRate: 23 },
+        { id: "czk", date: "2026-01-07", income: 100, off: false },
+      ],
+    };
+    const report = monthReport(data, "2026-01");
+
+    expect(report.income).toBe(3060);
+    expect(report.incomeByCurrency).toEqual({ CZK: 100, EUR: 100, USD: 20 });
+    expect(report.A.share).toBe(1530);
+  });
+  it("rejects foreign-currency income without a valid exchange rate", () => {
+    const data = {
+      ...emptyData,
+      days: [{ id: "eur", date: "2026-01-05", income: 100, off: false, currency: "EUR" as const }],
+    };
+
+    expect(() => monthReport(data, "2026-01")).toThrow("Stream eur has an invalid exchange rate.");
+  });
   it("deducts 10 % of total tech price from each person monthly", () => { expect(techInstallment(d, "2026-01", "2026-01")).toBe(1000); });
   it("stops tech deduction after each half is paid", () => { expect(techInstallment(d, "2026-06", "2026-01")).toBe(0); });
   it("splits recurring shared expenses equally from their start month", () => {

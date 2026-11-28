@@ -1,5 +1,6 @@
 export type Person = "A" | "B";
-export type Day = { id: string; date: string; income: number; off: boolean; note?: string };
+export type Currency = "CZK" | "EUR" | "USD";
+export type Day = { id: string; date: string; income: number; off: boolean; currency?: Currency; exchangeRate?: number; note?: string };
 export type Expense = { id: string; date: string; person: Person; label: string; amount: number; advance?: boolean };
 export type StreamExpense = { id: string; date: string; person: Person | "shared"; label: string; amount: number };
 export type Recurring = { id: string; person: Person; label: string; monthly: number; start: string; months: number };
@@ -12,6 +13,15 @@ export const emptyData: Data = { names: { A: "Streamer 1", B: "Streamer 2" }, te
 const mIndex = (ym: string) => { const [y, m] = ym.split("-").map(Number); return (y ?? 0) * 12 + (m ?? 1) - 1; };
 
 export function techTotal(d: Data) { return d.tech.reduce((s, t) => s + t.price, 0); }
+
+function incomeInCzk(day: Day) {
+  const currency = day.currency ?? "CZK";
+  if (currency === "CZK") return day.income;
+  if (typeof day.exchangeRate !== "number" || !Number.isFinite(day.exchangeRate) || day.exchangeRate <= 0) {
+    throw new Error(`Stream ${day.id} has an invalid exchange rate.`);
+  }
+  return day.income * day.exchangeRate;
+}
 
 /** Each person owes half the tech; each month pays techPct % of the TOTAL tech price until their half is paid. */
 export function techInstallment(d: Data, ym: string, firstYm: string) {
@@ -36,7 +46,11 @@ export function sharedRecurringFor(r: SharedRecurring, ym: string) {
 export function monthReport(d: Data, ym: string) {
   const firstYm = [...d.days.map((x) => x.date), ...d.tech.map(() => "9999")].filter((x) => x !== "9999").sort()[0]?.slice(0, 7) ?? ym;
   const days = d.days.filter((x) => x.date.startsWith(ym));
-  const income = days.reduce((s, x) => s + (x.off ? 0 : x.income), 0);
+  const income = days.reduce((s, x) => s + (x.off ? 0 : incomeInCzk(x)), 0);
+  const incomeByCurrency = days.reduce<Record<Currency, number>>((totals, day) => {
+    if (!day.off) totals[day.currency ?? "CZK"] += day.income;
+    return totals;
+  }, { CZK: 0, EUR: 0, USD: 0 });
   const tech = techInstallment(d, ym, firstYm);
   const shared = d.sharedRecurring.reduce((sum, expense) => sum + sharedRecurringFor(expense, ym), 0) / 2;
   const streamExpenses = d.streamExpenses.filter((expense) => expense.date.startsWith(ym));
@@ -60,5 +74,5 @@ export function monthReport(d: Data, ym: string) {
       payout: share - tech - rec - shared - sharedStream - streamPersonal - advances - personal,
     };
   };
-  return { income, days, streamDays: days.filter((x) => !x.off).length, offDays: days.filter((x) => x.off).length, A: per("A"), B: per("B") };
+  return { income, incomeByCurrency, days, streamDays: days.filter((x) => !x.off).length, offDays: days.filter((x) => x.off).length, A: per("A"), B: per("B") };
 }
